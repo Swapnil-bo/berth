@@ -96,3 +96,17 @@ export async function confirmHold(db: pg.Pool, id: string) {
   );
   return rowCount === 1;
 }
+
+/** The status flip takes the span out of the exclusion constraint, freeing the seat. */
+export async function cancelBooking(db: pg.Pool, id: string, userId: string, isAdmin: boolean) {
+  const { rowCount } = await db.query(
+    `WITH gone AS (
+       UPDATE bookings SET status = 'CANCELLED', expires_at = NULL
+       WHERE id = $1 AND status IN ('HELD', 'CONFIRMED') AND ($3::boolean OR user_id = $2)
+       RETURNING id
+     )
+     UPDATE seat_allocations a SET status = 'CANCELLED' FROM gone WHERE a.booking_id = gone.id`,
+    [id, userId, isAdmin],
+  );
+  return rowCount === 1;
+}
