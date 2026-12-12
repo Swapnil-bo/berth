@@ -73,3 +73,26 @@ export async function insertAllocation(
     [a.tripId, a.seatId, a.span.range, a.bookingId],
   );
 }
+
+export async function findBooking(db: pg.Pool, id: string) {
+  const { rows } = await db.query<{ userId: string; status: string; live: boolean }>(
+    `SELECT user_id AS "userId", status, (status = 'HELD' AND expires_at > now()) AS live
+     FROM bookings WHERE id = $1`,
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
+/** One statement, so booking and allocation flip together. False if the hold is gone. */
+export async function confirmHold(db: pg.Pool, id: string) {
+  const { rowCount } = await db.query(
+    `WITH paid AS (
+       UPDATE bookings SET status = 'CONFIRMED', expires_at = NULL
+       WHERE id = $1 AND status = 'HELD' AND expires_at > now()
+       RETURNING id
+     )
+     UPDATE seat_allocations a SET status = 'CONFIRMED' FROM paid WHERE a.booking_id = paid.id`,
+    [id],
+  );
+  return rowCount === 1;
+}
