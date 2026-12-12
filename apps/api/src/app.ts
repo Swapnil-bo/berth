@@ -1,0 +1,38 @@
+import cookie from '@fastify/cookie';
+import Fastify from 'fastify';
+import { Redis } from 'ioredis';
+import pg from 'pg';
+import { authRoutes, requireRole } from './auth.js';
+import type { Config } from './config.js';
+
+export async function buildApp(config: Config) {
+  const app = Fastify({ logger: config.NODE_ENV !== 'test' });
+  const db = new pg.Pool({
+    connectionString: config.DATABASE_URL,
+    max: 10,
+    connectionTimeoutMillis: 2000,
+  });
+  const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: true });
+  db.on('error', (e) => app.log.error(e));
+  redis.on('error', (e) => app.log.warn(e.message));
+  app.addHook('onClose', async () => {
+    redis.disconnect();
+    await db.end();
+  });
+  await app.register(cookie);
+  authRoutes(app, db, config);
+
+  app.get('/healthz', async (_req, reply) => {
+    const up = (p: Promise<unknown>) =>
+      p.then(
+        () => 'ok',
+        () => 'down',
+      );
+    const [postgres, redisStatus] = await Promise.all([up(db.query('SELECT 1')), up(redis.ping())]);
+    // Redis is not a source of truth: losing it degrades, only Postgres makes us unhealthy.
+    return reply.code(postgres === 'ok' ? 200 : 503).send({ postgres, redis: redisStatus });
+  });
+  // Role probe until Phase 4 adds the real admin routes.
+  app.get('/admin/ping', { preHandler: requireRole(config, 'admin') }, async () => ({ ok: true }));
+  return app;
+}
