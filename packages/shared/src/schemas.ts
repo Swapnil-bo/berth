@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 const stopCode = z.string().trim().toUpperCase().min(2).max(8);
-const positiveInt = z.number().int().positive();
+const positiveInt = z.number().int().positive().max(2_147_483_647);
 
 export const quotas = ['GENERAL', 'LADIES', 'SENIOR'] as const;
 export type Quota = (typeof quotas)[number];
@@ -9,7 +9,7 @@ export type Quota = (typeof quotas)[number];
 // Request schemas
 export const tripSearchQuery = z.object({ from: stopCode, to: stopCode, date: z.iso.date() });
 export const spanQuery = z.object({ from: stopCode, to: stopCode });
-export const tripParams = z.object({ id: z.coerce.number().int().positive() });
+export const tripParams = z.object({ id: z.coerce.number().int().positive().max(2_147_483_647) });
 export const createBookingBody = z.object({
   tripId: positiveInt,
   from: stopCode,

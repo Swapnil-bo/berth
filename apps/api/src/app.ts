@@ -22,7 +22,7 @@ export async function buildApp(config: Config) {
   });
   await app.register(cookie);
   authRoutes(app, db, config);
-  tripRoutes(app, db);
+  tripRoutes(app, db, config);
 
   app.get('/healthz', async (_req, reply) => {
     const up = (p: Promise<unknown>) =>

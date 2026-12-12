@@ -23,17 +23,22 @@ async function checkPassword(password: string, stored: string) {
   return timingSafeEqual(await derive(password, Buffer.from(salt, 'hex')), Buffer.from(key, 'hex'));
 }
 
+export async function readUser(config: Config, req: FastifyRequest) {
+  try {
+    const token = req.headers.authorization?.replace(/^Bearer /, '') ?? '';
+    const secret = new TextEncoder().encode(config.JWT_SECRET);
+    const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
+    return { id: z.uuid().parse(payload.sub), role: z.enum(roles).parse(payload.role) };
+  } catch {
+    return null;
+  }
+}
+
 export function requireRole(config: Config, ...allowed: Role[]) {
-  const secret = new TextEncoder().encode(config.JWT_SECRET);
   return async (req: FastifyRequest, reply: FastifyReply) => {
-    try {
-      const token = req.headers.authorization?.replace(/^Bearer /, '') ?? '';
-      const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
-      const role = z.enum(roles).parse(payload.role);
-      if (!allowed.includes(role)) return reply.code(403).send({ error: 'forbidden' });
-    } catch {
-      return reply.code(401).send({ error: 'unauthorized' });
-    }
+    const user = await readUser(config, req);
+    if (!user) return reply.code(401).send({ error: 'unauthorized' });
+    if (!allowed.includes(user.role)) return reply.code(403).send({ error: 'forbidden' });
   };
 }
 
