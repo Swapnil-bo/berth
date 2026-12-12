@@ -3,6 +3,7 @@ import Fastify from 'fastify';
 import { Redis } from 'ioredis';
 import pg from 'pg';
 import { authRoutes, requireRole } from './auth.js';
+import { tripRoutes } from './trips.routes.js';
 import type { Config } from './config.js';
 
 export async function buildApp(config: Config) {
@@ -21,6 +22,7 @@ export async function buildApp(config: Config) {
   });
   await app.register(cookie);
   authRoutes(app, db, config);
+  tripRoutes(app, db);
 
   app.get('/healthz', async (_req, reply) => {
     const up = (p: Promise<unknown>) =>
