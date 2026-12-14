@@ -8,6 +8,8 @@ const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PAYMENT_DELAY_MS: z.coerce.number().int().min(0).optional(),
   PAYMENT_FAIL: z.stringbool().optional(),
+  PG_POOL_MAX: z.coerce.number().int().min(2).optional(),
+  PG_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(100).optional(),
 });
 export type Config = z.infer<typeof schema>;
 export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => schema.parse(env);

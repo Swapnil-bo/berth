@@ -12,8 +12,10 @@ export async function buildApp(config: Config, payment: PaymentOptions = {}) {
   const app = Fastify({ logger: config.NODE_ENV !== 'test' });
   const db = new pg.Pool({
     connectionString: config.DATABASE_URL,
-    max: 10,
-    connectionTimeoutMillis: 2000,
+    // Postgres allows 100 connections. 20 leaves room for a worker and psql.
+    max: config.PG_POOL_MAX ?? 20,
+    // Under a rush, requests queue for a connection; waiting beats a 500.
+    connectionTimeoutMillis: config.PG_CONNECT_TIMEOUT_MS ?? 10_000,
   });
   const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: true });
   db.on('error', (e) => app.log.error(e));
