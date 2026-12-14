@@ -1,23 +1,21 @@
 ## Current phase
-Phase 1 complete and verified on the M1. Next: Phase 2.
+Phase 2 complete and verified on the M1. Next: Phase 3.
 
 ## Done
-- [x] Monorepo, env config, /healthz
-- [x] Schema and up/down migrations, seed, host check
-- [x] Auth with rotation, reuse detection, RBAC
-- [x] Run scripts/setup-mac.sh on the M1 (twice)
-- [ ] Run `pnpm run check:host <url>` against Neon or Supabase
+- [x] Phase 1: schema, auth, seed, setup
+- [x] Search, availability, hold, confirm, cancel
+- [x] Concurrency tests, demo:race, docs/concurrency.md
 
 ## Decisions
-See docs/decisions/001 to 005.
+docs/decisions 001 to 007. Design notes in docs/concurrency.md.
 
 ## Open issues
-- `pnpm setup` is a pnpm built-in. Use `pnpm run setup`, or `bash scripts/setup-mac.sh` on a clean machine.
-- TypeScript pinned to 5.9: typescript-eslint rejects TS 7.
-- No rate limit on auth routes until Phase 4.
+- Run `pnpm run check:host <url>` against Neon or Supabase.
+- Idempotency replay, sweeper, waitlist, quotas, audit log: Phase 3.
+- No auth rate limit until Phase 4.
 
 ## How to resume
-Paste Phase 2.
+Start Phase 3.
 
 ## Commands
-pnpm run setup | pnpm dev | pnpm run migrate | pnpm run seed | pnpm test | pnpm typecheck | pnpm lint
+pnpm run setup | pnpm dev | pnpm test | pnpm demo:race | pnpm typecheck | pnpm lint
