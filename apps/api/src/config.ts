@@ -10,6 +10,10 @@ const schema = z.object({
   PAYMENT_FAIL: z.stringbool().optional(),
   PG_POOL_MAX: z.coerce.number().int().min(2).optional(),
   PG_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(100).optional(),
+  EMAIL_PROVIDER: z.enum(['smtp', 'resend', 'memory']).optional(),
+  EMAIL_FROM: z.string().optional(),
+  SMTP_URL: z.string().optional(),
+  RESEND_API_KEY: z.string().optional(),
 });
 export type Config = z.infer<typeof schema>;
 export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => schema.parse(env);
