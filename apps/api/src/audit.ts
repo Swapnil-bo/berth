@@ -2,7 +2,11 @@ import type pg from 'pg';
 
 /** A user id, or a system process such as `system:sweeper`. */
 export type Actor = string;
-export const SYSTEM = { sweeper: 'system:sweeper', webhook: 'system:webhook' } as const;
+export const SYSTEM = {
+  sweeper: 'system:sweeper',
+  webhook: 'system:webhook',
+  lazyExpiry: 'system:lazy-expiry',
+} as const;
 
 /**
  * Writes one audit row. Takes a transaction's client, never the pool, so the row

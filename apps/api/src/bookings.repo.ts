@@ -1,8 +1,14 @@
 import type pg from 'pg';
+import { SYSTEM, writeAudit, type Actor } from './audit.js';
 import type { Span } from './span.js';
 
 /** Flips stale holds overlapping this span, so they stop blocking the constraint. */
-export async function expireStaleHolds(c: pg.PoolClient, tripId: number, span: Span) {
+export async function expireStaleHolds(
+  c: pg.PoolClient,
+  tripId: number,
+  span: Span,
+  actor: Actor = SYSTEM.lazyExpiry,
+) {
   // Locking in id order stops two expirers from deadlocking each other.
   await c.query(
     `WITH stale AS (
@@ -12,9 +18,14 @@ export async function expireStaleHolds(c: pg.PoolClient, tripId: number, span: S
        ORDER BY id FOR UPDATE
      ), flipped AS (
        UPDATE bookings b SET status = 'EXPIRED' FROM stale WHERE b.id = stale.id RETURNING b.id
+     ), freed AS (
+       UPDATE seat_allocations a SET status = 'EXPIRED' FROM flipped WHERE a.booking_id = flipped.id
      )
-     UPDATE seat_allocations a SET status = 'EXPIRED' FROM flipped WHERE a.booking_id = flipped.id`,
-    [tripId, span.range],
+     INSERT INTO audit_log (actor, action, entity_type, entity_id, before, after)
+     SELECT $3::text, 'booking.expired', 'booking', id::text,
+            '{"status":"HELD"}'::jsonb, '{"status":"EXPIRED"}'::jsonb
+     FROM flipped`,
+    [tripId, span.range, actor],
   );
 }
 
@@ -83,30 +94,59 @@ export async function findBooking(db: pg.Pool, id: string) {
   return rows[0] ?? null;
 }
 
-/** One statement, so booking and allocation flip together. False if the hold is gone. */
-export async function confirmHold(db: pg.Pool, id: string) {
+/** One statement: booking, allocation and audit row change together. False if the hold is gone. */
+export async function confirmHold(db: pg.Pool, id: string, actor: Actor = SYSTEM.webhook) {
   const { rowCount } = await db.query(
     `WITH paid AS (
        UPDATE bookings SET status = 'CONFIRMED', expires_at = NULL
        WHERE id = $1 AND status = 'HELD' AND expires_at > now()
        RETURNING id
+     ), flipped AS (
+       UPDATE seat_allocations a SET status = 'CONFIRMED' FROM paid WHERE a.booking_id = paid.id
      )
-     UPDATE seat_allocations a SET status = 'CONFIRMED' FROM paid WHERE a.booking_id = paid.id`,
-    [id],
+     INSERT INTO audit_log (actor, action, entity_type, entity_id, before, after)
+     SELECT $2::text, 'booking.confirmed', 'booking', id::text,
+            '{"status":"HELD"}'::jsonb, '{"status":"CONFIRMED"}'::jsonb
+     FROM paid`,
+    [id, actor],
   );
   return rowCount === 1;
 }
 
 /** The status flip takes the span out of the exclusion constraint, freeing the seat. */
 export async function cancelBooking(db: pg.Pool, id: string, userId: string, isAdmin: boolean) {
-  const { rowCount } = await db.query(
-    `WITH gone AS (
-       UPDATE bookings SET status = 'CANCELLED', expires_at = NULL
+  const c = await db.connect();
+  try {
+    await c.query('BEGIN');
+    // Lock order: the booking row first.
+    const { rows } = await c.query<{ status: string }>(
+      `SELECT status FROM bookings
        WHERE id = $1 AND status IN ('HELD', 'CONFIRMED') AND ($3::boolean OR user_id = $2)
-       RETURNING id
-     )
-     UPDATE seat_allocations a SET status = 'CANCELLED' FROM gone WHERE a.booking_id = gone.id`,
-    [id, userId, isAdmin],
-  );
-  return rowCount === 1;
+       FOR UPDATE`,
+      [id, userId, isAdmin],
+    );
+    if (!rows[0]) {
+      await c.query('ROLLBACK');
+      return false;
+    }
+    await c.query(`UPDATE bookings SET status = 'CANCELLED', expires_at = NULL WHERE id = $1`, [
+      id,
+    ]);
+    await c.query(`UPDATE seat_allocations SET status = 'CANCELLED' WHERE booking_id = $1`, [id]);
+    await writeAudit(c, {
+      actor: userId,
+      action: 'booking.cancelled',
+      entityType: 'booking',
+      entityId: id,
+      before: { status: rows[0].status },
+      after: { status: 'CANCELLED' },
+    });
+    await c.query('COMMIT');
+    return true;
+  } catch (e) {
+    await c.query('ROLLBACK');
+    throw e;
+  } finally {
+    c.release();
+  }
 }

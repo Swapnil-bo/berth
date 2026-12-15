@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { Booking, CreateBookingBody } from '../../../packages/shared/src/schemas.js';
+import { writeAudit } from './audit.js';
 import { loadSpan } from './availability.js';
 import { expireStaleHolds, insertAllocation, insertHold, lockFreeSeat } from './bookings.repo.js';
 
@@ -47,6 +48,13 @@ export async function createBooking(
         seat = await lockFreeSeat(c, { tripId, span, seatId, exclude, skipLocked });
         if (seat !== null) {
           await insertAllocation(c, { tripId, seatId: seat, span, bookingId: hold.id });
+          await writeAudit(c, {
+            actor: userId,
+            action: 'booking.created',
+            entityType: 'booking',
+            entityId: hold.id,
+            after: { status: 'HELD', tripId, seatId: seat, from, to },
+          });
           await c.query('COMMIT');
           const expiresAt = hold.expiresAt.toISOString();
           return { id: hold.id, tripId, seatId: seat, from, to, status: 'HELD', expiresAt };
