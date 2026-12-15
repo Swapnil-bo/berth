@@ -48,6 +48,14 @@ export function authRoutes(app: FastifyInstance, db: pg.Pool, config: Config) {
     email: z.string().email().toLowerCase(),
     password: z.string().min(10).max(200),
   });
+  // Optional profile fields, used only for quota eligibility.
+  const registration = credentials.extend({
+    gender: z.enum(['female', 'male', 'other']).optional(),
+    dateOfBirth: z.iso
+      .date()
+      .refine((d) => d >= '1900-01-01' && d <= new Date().toISOString().slice(0, 10))
+      .optional(),
+  });
   const cookie = {
     httpOnly: true,
     sameSite: 'strict',
@@ -78,12 +86,13 @@ export function authRoutes(app: FastifyInstance, db: pg.Pool, config: Config) {
     );
 
   app.post('/auth/register', async (req, reply) => {
-    const body = credentials.safeParse(req.body);
+    const body = registration.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid input' });
+    const { email, password, gender, dateOfBirth } = body.data;
     const { rows } = await db.query(
-      `INSERT INTO users (email, password_hash) VALUES ($1,$2)
+      `INSERT INTO users (email, password_hash, gender, date_of_birth) VALUES ($1,$2,$3,$4)
        ON CONFLICT (email) DO NOTHING RETURNING id, role`,
-      [body.data.email, await hashPassword(body.data.password)],
+      [email, await hashPassword(password), gender ?? null, dateOfBirth ?? null],
     );
     if (!rows[0]) return reply.code(409).send({ error: 'email taken' });
     return reply.code(201).send(await issue(reply, rows[0], randomUUID()));
