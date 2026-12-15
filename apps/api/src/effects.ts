@@ -14,6 +14,15 @@ export class Effects {
     this.jobs.push(job);
   }
 
+  /** A bookmark, so one placement inside a larger transaction can be undone alone. */
+  mark() {
+    return this.jobs.length;
+  }
+
+  rollbackTo(mark: number) {
+    this.jobs.length = mark;
+  }
+
   /** Drops queued jobs, for a transaction that rolled back or is being retried. */
   discard() {
     this.jobs = [];
