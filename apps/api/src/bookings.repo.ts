@@ -1,4 +1,6 @@
 import type pg from 'pg';
+import type { Effects } from './effects.js';
+import { silentNotifier, type Notify } from './notifications.js';
 import { SYSTEM, writeAudit, type Actor } from './audit.js';
 import type { Span } from './span.js';
 
@@ -8,9 +10,9 @@ export async function expireStaleHolds(
   tripId: number,
   span: Span,
   actor: Actor = SYSTEM.lazyExpiry,
-) {
+): Promise<string[]> {
   // Locking in id order stops two expirers from deadlocking each other.
-  await c.query(
+  const { rows } = await c.query(
     `WITH stale AS (
        SELECT id FROM bookings
        WHERE trip_id = $1 AND status = 'HELD' AND expires_at <= now()
@@ -24,9 +26,11 @@ export async function expireStaleHolds(
      INSERT INTO audit_log (actor, action, entity_type, entity_id, before, after)
      SELECT $3::text, 'booking.expired', 'booking', id::text,
             '{"status":"HELD"}'::jsonb, '{"status":"EXPIRED"}'::jsonb
-     FROM flipped`,
+     FROM flipped
+     RETURNING entity_id`,
     [tripId, span.range, actor],
   );
+  return rows.map((r) => r.entity_id as string);
 }
 
 export async function insertHold(
@@ -114,7 +118,27 @@ export async function confirmHold(db: pg.Pool, id: string, actor: Actor = SYSTEM
 }
 
 /** The status flip takes the span out of the exclusion constraint, freeing the seat. */
-export async function cancelBooking(db: pg.Pool, id: string, userId: string, isAdmin: boolean) {
+export async function cancelBooking(
+  db: pg.Pool,
+  id: string,
+  userId: string,
+  isAdmin: boolean,
+  notify: Notify = silentNotifier,
+) {
+  const fx = notify.effects();
+  const cancelled = await cancelInTransaction(db, id, userId, isAdmin, notify, fx);
+  await fx.flush(); // after COMMIT, with the connection already released
+  return cancelled;
+}
+
+async function cancelInTransaction(
+  db: pg.Pool,
+  id: string,
+  userId: string,
+  isAdmin: boolean,
+  notify: Notify,
+  fx: Effects,
+) {
   const c = await db.connect();
   try {
     await c.query('BEGIN');
@@ -141,10 +165,12 @@ export async function cancelBooking(db: pg.Pool, id: string, userId: string, isA
       before: { status: rows[0].status },
       after: { status: 'CANCELLED' },
     });
+    notify.queue(fx, 'cancelled', id);
     await c.query('COMMIT');
     return true;
   } catch (e) {
     await c.query('ROLLBACK');
+    fx.discard();
     throw e;
   } finally {
     c.release();

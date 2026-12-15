@@ -6,6 +6,7 @@ import { bookingParams } from '../../../packages/shared/src/schemas.js';
 import { readUser } from './auth.js';
 import { confirmHold, findBooking } from './bookings.repo.js';
 import type { Config } from './config.js';
+import { silentNotifier, type Notify } from './notifications.js';
 import { createMockProvider, verify, type PaymentProvider } from './payments.js';
 
 declare module 'fastify' {
@@ -27,6 +28,7 @@ export function paymentRoutes(
   db: pg.Pool,
   config: Config,
   options: PaymentOptions = {},
+  notify: Notify = silentNotifier,
 ) {
   const secret = createHmac('sha256', config.JWT_SECRET).update('payment-webhook').digest('hex');
   const payments = createMockProvider({
@@ -75,7 +77,12 @@ export function paymentRoutes(
         return reply.code(401).send({ error: 'bad signature' });
       const event = eventSchema.parse(JSON.parse(raw));
       if (event.status === 'failed') return { result: 'payment_failed' };
-      if (await confirmHold(db, event.bookingId)) return { result: 'confirmed' };
+      if (await confirmHold(db, event.bookingId)) {
+        const fx = notify.effects();
+        notify.queue(fx, 'confirmed', event.bookingId);
+        await fx.flush();
+        return { result: 'confirmed' };
+      }
       const booking = await findBooking(db, event.bookingId);
       if (booking?.status === 'CONFIRMED') return { result: 'already_confirmed' };
       req.log.warn(event, 'paid but not held: refund needed');

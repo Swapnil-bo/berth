@@ -4,11 +4,13 @@ import { Redis } from 'ioredis';
 import pg from 'pg';
 import { authRoutes, requireRole } from './auth.js';
 import { bookingRoutes } from './bookings.routes.js';
+import { createEmailSender, type EmailSender } from './email.js';
+import { Notifier } from './notifications.js';
 import { paymentRoutes, type PaymentOptions } from './payments.routes.js';
 import { tripRoutes } from './trips.routes.js';
 import type { Config } from './config.js';
 
-export async function buildApp(config: Config, payment: PaymentOptions = {}) {
+export async function buildApp(config: Config, payment: PaymentOptions = {}, email?: EmailSender) {
   const app = Fastify({ logger: config.NODE_ENV !== 'test' });
   const db = new pg.Pool({
     connectionString: config.DATABASE_URL,
@@ -25,10 +27,11 @@ export async function buildApp(config: Config, payment: PaymentOptions = {}) {
     await db.end();
   });
   await app.register(cookie);
+  const notify = new Notifier(db, email ?? createEmailSender(config), app.log);
   authRoutes(app, db, config);
   tripRoutes(app, db, config);
-  bookingRoutes(app, db, config);
-  paymentRoutes(app, db, config, payment);
+  bookingRoutes(app, db, config, notify);
+  paymentRoutes(app, db, config, payment, notify);
 
   app.get('/healthz', async (_req, reply) => {
     const up = (p: Promise<unknown>) =>

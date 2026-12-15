@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import type { Booking, CreateBookingBody } from '../../../packages/shared/src/schemas.js';
 import { writeAudit } from './audit.js';
+import type { Effects } from './effects.js';
+import { silentNotifier, type Notify } from './notifications.js';
 import { loadSpan } from './availability.js';
 import { expireStaleHolds, insertAllocation, insertHold, lockFreeSeat } from './bookings.repo.js';
 
@@ -17,13 +19,30 @@ export class BookingError extends Error {
   }
 }
 
-/** Holds one seat. Each attempt is its own transaction. */
+/** Holds one seat, then sends the hold email once the booking is committed. */
 export async function createBooking(
   db: pg.Pool,
   userId: string,
   body: CreateBookingBody,
   key: string,
   ttlSeconds = HOLD_SECONDS,
+  notify: Notify = silentNotifier,
+): Promise<Booking> {
+  const fx = notify.effects();
+  const booking = await placeWithRetry(db, userId, body, key, ttlSeconds, notify, fx);
+  await fx.flush(); // after COMMIT, with the connection already released
+  return booking;
+}
+
+/** Each attempt is its own transaction. */
+async function placeWithRetry(
+  db: pg.Pool,
+  userId: string,
+  body: CreateBookingBody,
+  key: string,
+  ttlSeconds: number,
+  notify: Notify,
+  fx: Effects,
 ): Promise<Booking> {
   const { tripId, from, to, seatId } = body;
   const soldOut = new BookingError(409, seatId ? 'SEAT_UNAVAILABLE' : 'SOLD_OUT');
@@ -42,7 +61,7 @@ export async function createBooking(
       let seat: number | null = null;
       try {
         await c.query('BEGIN');
-        await expireStaleHolds(c, tripId, span);
+        for (const id of await expireStaleHolds(c, tripId, span)) notify.queue(fx, 'expired', id);
         // Booking first, so a reused key is reported even when the trip is full.
         const hold = await insertHold(c, { userId, tripId, span, key, hash, ttlSeconds });
         seat = await lockFreeSeat(c, { tripId, span, seatId, exclude, skipLocked });
@@ -55,16 +74,19 @@ export async function createBooking(
             entityId: hold.id,
             after: { status: 'HELD', tripId, seatId: seat, from, to },
           });
+          notify.queue(fx, 'hold_created', hold.id);
           await c.query('COMMIT');
           const expiresAt = hold.expiresAt.toISOString();
           return { id: hold.id, tripId, seatId: seat, from, to, status: 'HELD', expiresAt };
         }
         await c.query('ROLLBACK');
+        fx.discard();
         if (!skipLocked) throw soldOut;
         // A locked seat may still fit us (A->B next to B->D), so now wait for it.
         skipLocked = false;
       } catch (e) {
         await c.query('ROLLBACK');
+        fx.discard();
         const code = (e as { code?: string }).code;
         if (code === '23505') throw new BookingError(409, 'DUPLICATE_KEY');
         if (code === '23P01' && seat !== null)

@@ -1,1 +1,5 @@
-{"name":"@berth/web","private":true,"type":"module"}
+{
+  "name": "@berth/web",
+  "private": true,
+  "type": "module"
+}

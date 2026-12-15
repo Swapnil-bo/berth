@@ -9,8 +9,14 @@ import { readUser } from './auth.js';
 import { cancelBooking, findBooking } from './bookings.repo.js';
 import { BookingError, createBooking } from './bookings.service.js';
 import type { Config } from './config.js';
+import { silentNotifier, type Notify } from './notifications.js';
 
-export function bookingRoutes(app: FastifyInstance, db: pg.Pool, config: Config) {
+export function bookingRoutes(
+  app: FastifyInstance,
+  db: pg.Pool,
+  config: Config,
+  notify: Notify = silentNotifier,
+) {
   app.post('/bookings', async (req, reply) => {
     const user = await readUser(config, req);
     if (!user) return reply.code(401).send({ error: 'unauthorized' });
@@ -19,7 +25,9 @@ export function bookingRoutes(app: FastifyInstance, db: pg.Pool, config: Config)
     const body = createBookingBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid input' });
     try {
-      return reply.code(201).send(await createBooking(db, user.id, body.data, key.data));
+      return reply
+        .code(201)
+        .send(await createBooking(db, user.id, body.data, key.data, undefined, notify));
     } catch (e) {
       if (e instanceof BookingError) return reply.code(e.status).send({ error: e.code });
       throw e;
@@ -33,7 +41,7 @@ export function bookingRoutes(app: FastifyInstance, db: pg.Pool, config: Config)
     if (!params.success) return reply.code(400).send({ error: 'invalid input' });
     const { id } = params.data;
     const isAdmin = user.role === 'admin';
-    if (await cancelBooking(db, id, user.id, isAdmin)) return reply.code(204).send();
+    if (await cancelBooking(db, id, user.id, isAdmin, notify)) return reply.code(204).send();
 
     const booking = await findBooking(db, id);
     if (!booking || (!isAdmin && booking.userId !== user.id))
