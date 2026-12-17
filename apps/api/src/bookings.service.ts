@@ -3,18 +3,39 @@ import type pg from 'pg';
 import type { Booking, CreateBookingBody } from '../../../packages/shared/src/schemas.js';
 import { writeAudit } from './audit.js';
 import { loadSpan } from './availability.js';
-import { expireStaleHolds, insertAllocation, insertHold, lockFreeSeat } from './bookings.repo.js';
+import {
+  expireStaleHolds,
+  findByKey,
+  getBookingView,
+  insertAllocation,
+  insertHold,
+  lockFreeSeat,
+} from './bookings.repo.js';
 import type { Effects } from './effects.js';
 import { silentNotifier, type Notify } from './notifications.js';
 import type { Span } from './span.js';
 
 const HOLD_SECONDS = 300;
 const MAX_ATTEMPTS = 6;
+const KEY_CONSTRAINT = 'bookings_user_id_idempotency_key_key';
+
+/** replayed is set when an earlier request with the same key already made this booking. */
+export type BookingResult = Booking & { replayed?: true };
+
+/** Same key and same request: the original booking, as it is now. Different request: 422. */
+async function replay(
+  db: Pick<pg.Pool, 'query'>,
+  existing: { id: string; hash: string },
+  hash: string,
+): Promise<BookingResult> {
+  if (existing.hash !== hash) throw new BookingError(422, 'IDEMPOTENCY_KEY_REUSED');
+  return { ...(await getBookingView(db, existing.id)), replayed: true };
+}
 
 export class BookingError extends Error {
   constructor(
-    readonly status: 404 | 409,
-    readonly code: 'NO_SUCH_SEGMENT' | 'SOLD_OUT' | 'SEAT_UNAVAILABLE' | 'DUPLICATE_KEY',
+    readonly status: 404 | 409 | 422,
+    readonly code: 'NO_SUCH_SEGMENT' | 'SOLD_OUT' | 'SEAT_UNAVAILABLE' | 'IDEMPOTENCY_KEY_REUSED',
   ) {
     super(code);
   }
@@ -109,7 +130,7 @@ export async function createBooking(
   key: string,
   ttlSeconds = HOLD_SECONDS,
   notify: Notify = silentNotifier,
-): Promise<Booking> {
+): Promise<BookingResult> {
   const fx = notify.effects();
   const booking = await placeWithRetry(db, userId, body, key, ttlSeconds, notify, fx);
   await fx.flush(); // after COMMIT, with the connection already released
@@ -125,12 +146,16 @@ async function placeWithRetry(
   ttlSeconds: number,
   notify: Notify,
   fx: Effects,
-): Promise<Booking> {
+): Promise<BookingResult> {
   const { tripId, from, to, seatId } = body;
   const soldOut = new BookingError(409, seatId ? 'SEAT_UNAVAILABLE' : 'SOLD_OUT');
   const hash = createHash('sha256')
     .update(JSON.stringify([tripId, from, to, seatId ?? null]))
     .digest('hex');
+
+  // Fast path: a retry of a finished request needs no connection held and no locks.
+  const existing = await findByKey(db, userId, key);
+  if (existing) return replay(db, existing, hash);
 
   const c = await db.connect();
   try {
@@ -155,8 +180,12 @@ async function placeWithRetry(
       } catch (e) {
         await c.query('ROLLBACK');
         fx.discard();
-        const code = (e as { code?: string }).code;
-        if (code === '23505') throw new BookingError(409, 'DUPLICATE_KEY');
+        const { code, constraint } = e as { code?: string; constraint?: string };
+        if (code === '23505' && constraint === KEY_CONSTRAINT) {
+          // A concurrent request with this key committed first. Its result is the answer.
+          const winner = await findByKey(c, userId, key);
+          if (winner) return replay(c, winner, hash);
+        }
         if (code !== '40P01') throw e; // 40P01 = deadlock, safe to retry
       }
     }

@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import type { Booking } from '../../../packages/shared/src/schemas.js';
 import type { Effects } from './effects.js';
 import { silentNotifier, type Notify } from './notifications.js';
 import { SYSTEM, writeAudit, type Actor } from './audit.js';
@@ -175,4 +176,31 @@ async function cancelInTransaction(
   } finally {
     c.release();
   }
+}
+
+/** The user's existing booking for this idempotency key, if any. */
+export async function findByKey(db: Pick<pg.Pool, 'query'>, userId: string, key: string) {
+  const { rows } = await db.query<{ id: string; hash: string }>(
+    `SELECT id, request_hash AS hash FROM bookings WHERE user_id = $1 AND idempotency_key = $2`,
+    [userId, key],
+  );
+  return rows[0] ?? null;
+}
+
+/** A booking as the API shows it, in whatever state it is in now. */
+export async function getBookingView(db: Pick<pg.Pool, 'query'>, id: string): Promise<Booking> {
+  const { rows } = await db.query(
+    `SELECT b.id, b.trip_id AS "tripId", a.seat_id AS "seatId", fs.code AS "from", xs.code AS "to",
+            b.status, b.expires_at AS "expiresAt"
+     FROM bookings b
+     JOIN trip_stops f ON f.trip_id = b.trip_id AND f.seq = b.from_seq
+     JOIN stops fs ON fs.id = f.stop_id
+     JOIN trip_stops x ON x.trip_id = b.trip_id AND x.seq = b.to_seq
+     JOIN stops xs ON xs.id = x.stop_id
+     JOIN seat_allocations a ON a.booking_id = b.id
+     WHERE b.id = $1`,
+    [id],
+  );
+  const r = rows[0];
+  return { ...r, expiresAt: r.expiresAt ? r.expiresAt.toISOString() : null };
 }

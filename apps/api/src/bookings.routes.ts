@@ -25,9 +25,16 @@ export function bookingRoutes(
     const body = createBookingBody.safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: 'invalid input' });
     try {
-      return reply
-        .code(201)
-        .send(await createBooking(db, user.id, body.data, key.data, undefined, notify));
+      const { replayed, ...booking } = await createBooking(
+        db,
+        user.id,
+        body.data,
+        key.data,
+        undefined,
+        notify,
+      );
+      if (replayed) return reply.code(200).header('Idempotent-Replay', 'true').send(booking);
+      return reply.code(201).send(booking);
     } catch (e) {
       if (e instanceof BookingError) return reply.code(e.status).send({ error: e.code });
       throw e;

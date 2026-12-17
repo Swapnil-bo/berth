@@ -48,8 +48,20 @@ describe('createBooking', () => {
     expect(rows[0].status).toBe('EXPIRED');
   });
 
-  it('rejects a reused idempotency key', async () => {
-    await book('AA', 'DD', 'same-key-1');
-    await expect(book('AA', 'DD', 'same-key-1')).rejects.toMatchObject({ code: 'DUPLICATE_KEY' });
+  it('replays the original booking for a reused idempotency key', async () => {
+    const first = await book('AA', 'DD', 'same-key-1');
+    const again = await book('AA', 'DD', 'same-key-1');
+    expect(again).toMatchObject({ id: first.id, seatId: first.seatId, replayed: true });
+    expect(first).not.toHaveProperty('replayed');
+    const { rows } = await db.query('SELECT count(*)::int AS n FROM bookings');
+    expect(rows[0].n).toBe(1);
+  });
+
+  it('rejects a reused key with a different request', async () => {
+    await book('AA', 'CC', 'same-key-2');
+    await expect(book('AA', 'DD', 'same-key-2')).rejects.toMatchObject({
+      status: 422,
+      code: 'IDEMPOTENCY_KEY_REUSED',
+    });
   });
 });

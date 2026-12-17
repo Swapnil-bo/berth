@@ -40,7 +40,10 @@ describe('POST /bookings', () => {
     const first = await post('route-key-1');
     expect(first.statusCode).toBe(201);
     expect(first.json()).toMatchObject({ status: 'HELD', seatId: 1 });
-    expect((await post('route-key-1')).json()).toEqual({ error: 'DUPLICATE_KEY' });
+    const replay = await post('route-key-1');
+    expect(replay.statusCode).toBe(200);
+    expect(replay.headers['idempotent-replay']).toBe('true');
+    expect(replay.json()).toEqual(first.json());
     expect((await post('route-key-2')).json()).toEqual({ error: 'SOLD_OUT' });
     expect((await post('route-key-3', true, 999)).statusCode).toBe(404);
   });
